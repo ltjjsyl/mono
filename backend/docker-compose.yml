@@ -1,0 +1,29 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: momo
+      POSTGRES_PASSWORD: momo_dev_password
+      POSTGRES_DB: momo
+    ports:
+      - "5432:5432"
+    volumes:
+      - momo_pgdata:/var/lib/postgresql/data
+
+  backend:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      MOMO_DATABASE_URL: postgresql+psycopg://momo:momo_dev_password@postgres:5432/momo
+      MOMO_BASE_URL: http://127.0.0.1:8000
+      MOMO_LLM_PROVIDER: mock
+      MOMO_TTS_PROVIDER: mock
+    depends_on:
+      - postgres
+    volumes:
+      - momo_media:/app/data/media
+
+volumes:
+  momo_pgdata:
+  momo_media:
