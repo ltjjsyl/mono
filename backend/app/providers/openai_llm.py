@@ -1,11 +1,4 @@
-"""Production-ready OpenAI (or OpenAI-compatible: DeepSeek / Qwen / Moonshot / Gemini) LLM Provider.
-
-Activate by setting:
-  MOMO_LLM_PROVIDER=openai
-  MOMO_OPENAI_API_KEY=<your-key>
-  MOMO_OPENAI_BASE_URL=https://api.openai.com/v1  (or compatible gateway)
-  MOMO_OPENAI_MODEL=gpt-4o-mini
-"""
+"""Production-ready OpenAI (or OpenAI-compatible: DeepSeek / Qwen / Moonshot / Gemini) LLM Provider."""
 
 from __future__ import annotations
 
@@ -15,6 +8,7 @@ import httpx
 
 from app.config import settings
 from app.providers.base import GeneratedStoryDraft, LLMProvider
+from app.providers.registry import register_llm_provider
 
 _COVER_MAP = {
     "恐龙": "dino_adventure",
@@ -28,6 +22,7 @@ _COVER_MAP = {
 }
 
 
+@register_llm_provider("openai")
 class OpenAILLMProvider(LLMProvider):
     provider_name = "openai"
 

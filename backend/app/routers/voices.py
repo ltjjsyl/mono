@@ -9,13 +9,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
 from app.models import Guardian, VoiceAuditLog, VoiceProfile
-from app.providers.registry import get_tts_provider
 from app.routers._deps import media_url, require_parent_gate
 from app.schemas import (
     VoiceAuditLogResponse,
@@ -26,11 +25,16 @@ from app.schemas import (
 )
 from app.security import get_current_guardian
 from app.services.audio_generator import inspect_voice_recording_quality
+from app.services.voice_clone_service import (
+    DEFAULT_GUIDED_TRANSCRIPT,
+    dump_provider_metadata,
+    voice_clone_service,
+)
 
 router = APIRouter(prefix="/api/v1/voices", tags=["Voice Cloning & Authorization"])
 
 RECORDING_PROMPTS = [
-    "宝贝，晚上好呀。今天小星星亮起来啦，盖好软软的小被子，听我给你讲一个温暖的故事吧。",
+    DEFAULT_GUIDED_TRANSCRIPT,
     "在安静的森林里，风轻轻吹过树叶，小动物们都打起了哈欠，准备一起进入甜甜的梦乡。",
     "不管我在不在身边，只要你想听故事的时候，熟悉的声音都会温柔地陪伴着你。晚安，宝贝。",
 ]
@@ -85,14 +89,6 @@ def _get_voice_or_404(db: Session, guardian_id: str, voice_id: str) -> VoiceProf
     return voice
 
 
-def _safe_unlink(relpath: str | None) -> None:
-    if not relpath:
-        return
-    target = settings.storage_path / relpath
-    if target.exists() and target.is_file():
-        target.unlink(missing_ok=True)
-
-
 @router.get("/recording-prompts")
 def get_recording_prompts():
     return {
@@ -143,6 +139,7 @@ def create_voice_profile(
 async def upload_voice_sample(
     voice_id: str,
     file: UploadFile = File(...),
+    sample_transcript: str | None = Form(default=None),
     guardian: Guardian = Depends(require_parent_gate),
     db: Session = Depends(get_db),
 ):
@@ -164,6 +161,7 @@ async def upload_voice_sample(
 
     quality: VoiceQualityResult = inspect_voice_recording_quality(dest)
     voice.sample_audio_path = relpath
+    voice.sample_transcript = (sample_transcript or "").strip() or DEFAULT_GUIDED_TRANSCRIPT
     voice.sample_duration_sec = quality.duration_sec
     voice.quality_score = quality.score
     voice.quality_feedback = quality.feedback
@@ -205,33 +203,55 @@ async def authorize_and_enroll_voice(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="当前录音样本未通过音质检测，请重新录制")
 
     sample_abs = settings.storage_path / voice.sample_audio_path
-    tts = get_tts_provider()
-    artifact = await tts.enroll_voice(
-        voice_id=voice.id,
-        display_name=voice.display_name,
-        sample_audio_file=sample_abs,
-        output_dir=settings.storage_path,
-    )
+    artifact = await voice_clone_service.enroll(voice=voice, sample_abs=sample_abs)
 
     voice.provider_name = artifact.provider_name
     voice.provider_voice_id = artifact.provider_voice_id
     voice.preview_audio_path = artifact.preview_audio_relpath
+    voice.provider_metadata_json = dump_provider_metadata(artifact.metadata)
     voice.consent_granted = True
     voice.consent_purpose = req.consent_purpose
     voice.authorized_at = datetime.now(timezone.utc)
     voice.revoked_at = None
-    voice.status = "ready"
+    voice.status = artifact.status  # "ready" for sync/local, "processing" for async cloud training
 
     _log(
         db,
         voice.id,
         "authorized",
         voice.speaker_name,
-        f"完成声音本人明确授权并建模可用（Provider={artifact.provider_name}）",
+        f"完成声音本人明确授权（Provider={artifact.provider_name}，状态={artifact.status}）",
     )
     db.add(voice)
     db.commit()
     db.refresh(voice)
+    return _to_response(voice, db)
+
+
+@router.get("/{voice_id}/status", response_model=VoiceProfileResponse)
+async def refresh_voice_enrollment_status(
+    voice_id: str,
+    guardian: Guardian = Depends(get_current_guardian),
+    db: Session = Depends(get_db),
+):
+    """Refreshes status for async-training cloud voice clone providers transparently."""
+    voice = _get_voice_or_404(db, guardian.id, voice_id)
+    if voice.status == "processing" and voice.consent_granted and voice.provider_voice_id:
+        snap = await voice_clone_service.refresh_enrollment_status(voice=voice)
+        if snap.metadata:
+            voice.provider_metadata_json = dump_provider_metadata(snap.metadata)
+        if snap.preview_audio_relpath:
+            voice.preview_audio_path = snap.preview_audio_relpath
+        if snap.status == "ready":
+            voice.status = "ready"
+            _log(db, voice.id, "ready", "system", snap.detail or "异步声音模型训练完成并就绪")
+        elif snap.status == "failed":
+            voice.status = "recording"
+            voice.quality_feedback = snap.detail or "声音模型训练失败，请重新录制样本"
+            _log(db, voice.id, "failed", "system", voice.quality_feedback)
+        db.add(voice)
+        db.commit()
+        db.refresh(voice)
     return _to_response(voice, db)
 
 
@@ -275,18 +295,14 @@ async def revoke_voice(
     guardian: Guardian = Depends(require_parent_gate),
     db: Session = Depends(get_db),
 ):
-    """Revokes consent, deletes remote provider model, and wipes local voice sample/preview files."""
+    """Revokes consent, deletes provider model/local cache via middleware, and wipes local files."""
     voice = _get_voice_or_404(db, guardian.id, voice_id)
-    if voice.provider_voice_id:
-        tts = get_tts_provider()
-        await tts.delete_voice(provider_voice_id=voice.provider_voice_id)
-
-    _safe_unlink(voice.sample_audio_path)
-    _safe_unlink(voice.preview_audio_path)
+    await voice_clone_service.cleanup_voice_artifacts(voice=voice)
 
     voice.sample_audio_path = None
     voice.preview_audio_path = None
     voice.provider_voice_id = None
+    voice.provider_metadata_json = "{}"
     voice.consent_granted = False
     voice.status = "revoked"
     voice.revoked_at = datetime.now(timezone.utc)
@@ -305,10 +321,6 @@ async def delete_voice_profile(
     db: Session = Depends(get_db),
 ):
     voice = _get_voice_or_404(db, guardian.id, voice_id)
-    if voice.provider_voice_id:
-        tts = get_tts_provider()
-        await tts.delete_voice(provider_voice_id=voice.provider_voice_id)
-    _safe_unlink(voice.sample_audio_path)
-    _safe_unlink(voice.preview_audio_path)
+    await voice_clone_service.cleanup_voice_artifacts(voice=voice)
     db.delete(voice)
     db.commit()

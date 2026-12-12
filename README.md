@@ -67,18 +67,30 @@ python3 -m pytest -v
 
 ---
 
-## 切换真实 AI 模型（LLM / 声音克隆 TTS）
+## 切换云端或本地语音克隆 / 大模型（零业务改动）
 
-复制 `backend/.env.example` 为 `backend/.env`，配置对应密钥即可无缝从 Mock 切换到真实模型：
+复制 `backend/.env.example` 为 `backend/.env`，即可通过统一中间层（`VoiceCloneService` + 插件式注册表）无缝切换：
 
 ```env
-# 切换 OpenAI / DeepSeek / 通义千问等 OpenAI 兼容接口
+# 1) 切换真实 LLM（兼容 OpenAI / DeepSeek / 通义千问等）
 MOMO_LLM_PROVIDER=openai
 MOMO_OPENAI_API_KEY=sk-xxxx
 MOMO_OPENAI_BASE_URL=https://api.openai.com/v1
 MOMO_OPENAI_MODEL=gpt-4o-mini
 
-# 切换 ElevenLabs 声音克隆与 TTS（或在 app/providers/ 下新增火山引擎豆包/MiniMax/CosyVoice 适配器）
+# 2A) 切换云端声音克隆（如 ElevenLabs）
 MOMO_TTS_PROVIDER=elevenlabs
 MOMO_ELEVENLABS_API_KEY=your-key
+
+# 2B) 或切换为本地自部署零样本模型（CosyVoice2 / Fish Speech / F5-TTS / GPT-SoVITS）
+MOMO_TTS_PROVIDER=local_http
+MOMO_LOCAL_TTS_BASE_URL=http://127.0.0.1:9880
+MOMO_LOCAL_TTS_MODE=zero_shot
+MOMO_LOCAL_TTS_SYNTH_PATH=/inference_zero_shot
+
+# 2C) 或加载自定义第三方适配器（无需修改项目核心代码）
+MOMO_CUSTOM_PROVIDER_MODULES=my_adapters.doubao_tts
+MOMO_TTS_PROVIDER=doubao
 ```
+
+> 说明：每个已录制的声音都会记录自身的 `provider_name` 与扩展元数据 `provider_metadata_json`，切换全局 `MOMO_TTS_PROVIDER` 后，旧声音的合成、异步状态轮询与撤销删除仍会自动路由到原适配器，不互相冲突。

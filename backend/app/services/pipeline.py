@@ -11,8 +11,9 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import SessionLocal
 from app.models import ChildProfile, ParentalControl, Story, StoryGenerationJob, VoiceProfile
-from app.providers.registry import get_llm_provider, get_tts_provider
+from app.providers.registry import get_llm_provider
 from app.services.safety import check_story_input, check_story_output
+from app.services.voice_clone_service import voice_clone_service
 
 
 def _update_job(
@@ -99,14 +100,10 @@ async def run_story_pipeline(job_id: str) -> None:
             narrator_label = f"{voice.display_name}故事（AI 合成）"
             is_parent_synth = True
             disclosure_note = f"本故事由已授权的「{voice.display_name}」声音模型合成，非实时真人通话"
-            role = voice.role
-            provider_voice_id = voice.provider_voice_id
         else:
             narrator_label = "Momo 故事屋（AI 讲述）"
             is_parent_synth = False
             disclosure_note = "本故事由 Momo AI 语音讲述，适合 2～5 岁儿童安心收听"
-            role = "default"
-            provider_voice_id = None
 
         # 2. LLM Story Generation
         _update_job(db, job, status="generating_story", progress=35, message="正在为宝贝创作专属适龄故事...")
@@ -137,7 +134,7 @@ async def run_story_pipeline(job_id: str) -> None:
             )
             return
 
-        # 4. TTS Audio Synthesis
+        # 4. TTS Audio Synthesis via Unified VoiceCloneService Middleware
         _update_job(db, job, status="synthesizing_audio", progress=75, message="正在合成温暖的声音故事音频...")
         story = Story(
             guardian_id=job.guardian_id,
@@ -158,13 +155,12 @@ async def run_story_pipeline(job_id: str) -> None:
         db.add(story)
         db.flush()
 
-        tts = get_tts_provider()
-        artifact = await tts.synthesize_story(
+        artifact = await voice_clone_service.synthesize_for_story(
             story_id=story.id,
             text=draft.content_text,
-            provider_voice_id=provider_voice_id,
-            role=role,
-            output_dir=settings.storage_path,
+            voice=voice,
+            speed=0.90 if draft.category == "睡前" else 0.95,
+            style="gentle_bedtime" if draft.category == "睡前" else "warm_story",
         )
 
         # 5. Audio Quality Check & Cache Persistence

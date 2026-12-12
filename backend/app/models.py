@@ -99,14 +99,16 @@ class VoiceProfile(Base):
 
     # Recording & Quality metrics
     sample_audio_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    sample_transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
     preview_audio_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     sample_duration_sec: Mapped[float | None] = mapped_column(Float, nullable=True)
     quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     quality_feedback: Mapped[str | None] = mapped_column(String(300), nullable=True)
 
-    # External provider voice model id
+    # External or local provider voice model reference & extensible metadata JSON
     provider_name: Mapped[str] = mapped_column(String(50), nullable=False, default="mock")
     provider_voice_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    provider_metadata_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
 
     # Compliance & Explicit Authorization
     consent_granted: Mapped[bool] = mapped_column(Boolean, default=False)

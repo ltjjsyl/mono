@@ -49,6 +49,9 @@ app.include_router(sleep.router)
 app.include_router(parental.router)
 
 
+from app.providers.registry import list_registered_llm_providers, list_registered_tts_providers
+
+
 @app.get("/health", tags=["System"])
 def health():
     return {
@@ -57,4 +60,6 @@ def health():
         "version": "0.1.0-p0",
         "llm_provider": settings.llm_provider,
         "tts_provider": settings.tts_provider,
+        "registered_llm_providers": list_registered_llm_providers(),
+        "registered_tts_providers": list_registered_tts_providers(),
     }

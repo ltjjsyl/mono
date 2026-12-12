@@ -1,14 +1,16 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 from app.providers.base import (
     GeneratedStoryDraft,
     LLMProvider,
+    StorySynthesisRequest,
     SynthesizedAudioArtifact,
     VoiceCloneTTSProvider,
+    VoiceDeleteRequest,
+    VoiceEnrollRequest,
     VoiceModelArtifact,
 )
+from app.providers.registry import register_llm_provider, register_tts_provider
 from app.services.audio_generator import generate_story_bedtime_audio, generate_voice_preview_audio
 
 _THEME_TEMPLATES: dict[str, dict[str, str]] = {
@@ -98,6 +100,7 @@ _THEME_TEMPLATES: dict[str, dict[str, str]] = {
 }
 
 
+@register_llm_provider("mock")
 class MockLLMProvider(LLMProvider):
     """Deterministic, child-safe local story generator for zero-API-key MVP runs."""
 
@@ -117,7 +120,6 @@ class MockLLMProvider(LLMProvider):
         if custom_prompt.strip():
             custom_line = f"今天的小愿望是‘{custom_prompt.strip()}’，故事里的好朋友也听见啦。"
 
-        # Adjust pacing subtly for 2-3 vs 4-5 year olds
         closing_note = (
             "\n\n（适龄节奏：2～3 岁舒缓重复版）轻轻吸气，慢慢呼气，晚安，晚安。"
             if age_group == "2-3"
@@ -141,56 +143,47 @@ class MockLLMProvider(LLMProvider):
         )
 
 
+@register_tts_provider("mock")
 class MockVoiceCloneTTSProvider(VoiceCloneTTSProvider):
     """Generates real playable soothing WAV audio files locally with distinct tonal profiles
-    for dad / mom / family / default narrator, enabling full end-to-end iOS AVPlayer playback
-    without external API keys.
+    for dad / mom / family / default narrator.
     """
 
     provider_name = "mock"
+    supports_async_enrollment = False
 
-    async def enroll_voice(
-        self,
-        *,
-        voice_id: str,
-        display_name: str,
-        sample_audio_file: Path,
-        output_dir: Path,
-    ) -> VoiceModelArtifact:
-        preview_dir = output_dir / "voice_previews"
+    async def enroll_voice(self, req: VoiceEnrollRequest) -> VoiceModelArtifact:
+        preview_dir = req.output_dir / "voice_previews"
         preview_dir.mkdir(parents=True, exist_ok=True)
-        filename = f"preview_{voice_id}.wav"
+        filename = f"preview_{req.voice_id}.wav"
         target_path = preview_dir / filename
 
-        role = "dad" if "爸" in display_name else ("mom" if "妈" in display_name else "family")
+        role = req.role or ("dad" if "爸" in req.display_name else ("mom" if "妈" in req.display_name else "family"))
         generate_voice_preview_audio(target_path, role=role)
         return VoiceModelArtifact(
             provider_name=self.provider_name,
-            provider_voice_id=f"mock-voice-{voice_id[:8]}",
+            provider_voice_id=f"mock-voice-{req.voice_id[:8]}",
             preview_audio_relpath=f"voice_previews/{filename}",
+            status="ready",
+            metadata={"role": role, "transcript_len": len(req.sample_transcript)},
         )
 
-    async def synthesize_story(
-        self,
-        *,
-        story_id: str,
-        text: str,
-        provider_voice_id: str | None,
-        role: str,
-        output_dir: Path,
-    ) -> SynthesizedAudioArtifact:
-        stories_dir = output_dir / "stories"
+    async def synthesize_story(self, req: StorySynthesisRequest) -> SynthesizedAudioArtifact:
+        stories_dir = req.output_dir / "stories"
         stories_dir.mkdir(parents=True, exist_ok=True)
-        filename = f"story_{story_id}.wav"
+        filename = f"story_{req.story_id}.wav"
         target_path = stories_dir / filename
 
-        # Generate a pleasant ~24s musical storytelling track (fast to build, real WAV for AVPlayer)
-        duration_sec = generate_story_bedtime_audio(target_path, role=role, seed_text=text)
+        duration_sec = generate_story_bedtime_audio(
+            target_path,
+            role=req.voice.role,
+            seed_text=req.text,
+        )
         return SynthesizedAudioArtifact(
             audio_relpath=f"stories/{filename}",
             duration_sec=duration_sec,
+            metadata={"provider": self.provider_name, "speed": req.speed},
         )
 
-    async def delete_voice(self, *, provider_voice_id: str) -> None:
-        # Local mock has no remote voice artifact to delete; local files are removed by the router.
+    async def delete_voice(self, req: VoiceDeleteRequest) -> None:
         return None

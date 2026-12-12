@@ -49,7 +49,43 @@
 
 ---
 
-## 4. 三套视觉主题 Design Tokens
+## 4. 语音克隆统一中间层与插件式适配架构
+
+为了确保未来**替换云端厂商（火山引擎豆包 / MiniMax / 阿里云 / ElevenLabs）或切换为本地开源推理（CosyVoice2 / Fish Speech / F5-TTS / GPT-SoVITS）**时，上层业务路由、故事流水线和 iOS 客户端均无需修改，后端实现了两层解耦：
+
+```text
+[voices.py / pipeline.py / parental.py]  (业务层：不感知任何具体厂商或本地模型)
+                  │
+                  ▼
+     [VoiceCloneService 中间层]          (app/services/voice_clone_service.py)
+       • 统一组装 VoiceEnrollRequest / StorySynthesisRequest
+       • 同时携带云端 provider_voice_id 与本地参考音频 sample_audio_file + sample_transcript
+       • 按 VoiceProfile.provider_name 路由历史声音（切换全局配置不影响旧声音合成与撤销）
+       • 统一封装 provider_metadata_json 与异步训练状态轮询 (GET /voices/{id}/status)
+                  │
+                  ▼
+     [Plugin Provider Registry]          (app/providers/registry.py)
+       • @register_tts_provider("name") 装饰器注册
+       • 支持 MOMO_CUSTOM_PROVIDER_MODULES 动态加载外部适配模块（零改动接入）
+                  │
+       ┌──────────┼───────────────┬────────────────────┐
+       ▼          ▼               ▼                    ▼
+    [mock]   [elevenlabs]   [local_http]        [自定义适配器...]
+  内置 WAV   云端 REST API   本地零样本/私有HTTP   如 doubao / minimax / cosyvoice
+```
+
+### 新增一个云端或本地适配器只需 2 步（零核心代码修改）
+1. 新建任意 Python 模块，继承 `VoiceCloneTTSProvider` 并加上 `@register_tts_provider("doubao")`（实现 `enroll_voice`、`synthesize_story`、`delete_voice`，异步训练厂商额外覆写 `check_enrollment_status`）。
+2. 在 `.env` 中配置：
+   ```env
+   MOMO_CUSTOM_PROVIDER_MODULES=my_adapters.doubao_tts
+   MOMO_TTS_PROVIDER=doubao
+   ```
+   若使用本地部署的 CosyVoice2 / Fish Speech / F5-TTS / GPT-SoVITS HTTP 服务，无需写代码，直接设置 `MOMO_TTS_PROVIDER=local_http` 与 `MOMO_LOCAL_TTS_BASE_URL` 即可切换。
+
+---
+
+## 5. 三套视觉主题 Design Tokens
 
 - **方向 A · 梦幻星空（默认推荐）**：深蓝/薰衣草紫夜空 (`#1B2057 -> #463F88`) + 暖星光金 (`#F9C74F`)，主视觉贴合原型图，睡前过渡自然。
 - **方向 B · 温暖绘本**：奶油白/暖杏底色 (`#FDF6EC -> #EEF2E6`) + 鼠尾草绿 (`#7A9D7E`)，适合日常绘本阅读感。

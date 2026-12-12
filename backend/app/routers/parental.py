@@ -20,10 +20,10 @@ from app.models import (
     UsageSession,
     VoiceProfile,
 )
-from app.providers.registry import get_tts_provider
 from app.routers._deps import require_parent_gate
 from app.schemas import ParentalControlResponse, ParentalControlUpdate, UsageStatusResponse
 from app.security import get_current_guardian
+from app.services.voice_clone_service import voice_clone_service
 
 router = APIRouter(prefix="/api/v1/parental", tags=["Parental Controls & Privacy"])
 
@@ -227,14 +227,9 @@ async def delete_all_family_data(
     db: Session = Depends(get_db),
 ):
     """Permanently wipes all guardian/child/voice/story records and physical audio files."""
-    tts = get_tts_provider()
     voices = db.query(VoiceProfile).filter(VoiceProfile.guardian_id == guardian.id).all()
     for v in voices:
-        if v.provider_voice_id:
-            await tts.delete_voice(provider_voice_id=v.provider_voice_id)
-        for rel in (v.sample_audio_path, v.preview_audio_path):
-            if rel:
-                (settings.storage_path / rel).unlink(missing_ok=True)
+        await voice_clone_service.cleanup_voice_artifacts(voice=v)
 
     stories = db.query(Story).filter(Story.guardian_id == guardian.id).all()
     for s in stories:
